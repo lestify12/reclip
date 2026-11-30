@@ -1151,7 +1151,8 @@ main{padding-top:28px;padding-bottom:40px}
 .ap-job-head{display:flex;align-items:center;gap:10px;min-width:0}
 .ap-job-title{flex:1;min-width:0;display:grid;gap:2px}.ap-job-title strong{font-size:14px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.ap-job-title small{color:var(--ink-soft);font-size:12px}
 .ap-job-pct{font:500 13px/1 Work,sans-serif;padding:6px 10px;border-radius:8px;background:var(--paper-3);white-space:nowrap}
-.ap-job-head .secondary{min-height:32px;padding:0 12px;font-size:13px}
+.ap-job-head .secondary{min-height:32px;padding:0 12px;font-size:13px;display:inline-flex;align-items:center;gap:6px}
+.ap-job-head .ap-job-remove{width:32px;height:32px;flex:none;display:inline-grid;place-items:center}
 .ap-job-msg{color:var(--ink-soft);font-size:12.5px}
 .ap-job.queued .progress-track>i{background:var(--line-strong);box-shadow:none}
 .ap-job.done .progress-track>i{background:var(--lime);box-shadow:none}.ap-job.done .ap-job-pct{background:#2fbf7122;color:var(--lime)}
