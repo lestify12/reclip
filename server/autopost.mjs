@@ -54,6 +54,6 @@ export async function autoPostJob(job,{store,posting,youtube,settings,probeFile=
  const ok=made.filter(p=>p.id),first=ok.slice(0,settings.postNow),later=ok.slice(settings.postNow);
  // Right away: public uploads, picked up by the calendar's own minute timer (it never runs two batches at once).
  for(const p of first)posting.save({...posting.get(p.id),autoUpload:{at:new Date(now).toISOString()},state:'draft'});
- if(later.length){const start=nextReleaseDay(posting.list().filter(p=>!later.some(l=>l.id===p.id)),now);posting.schedule(later.map(p=>p.id),{start,times:settings.times,zone:releaseZone(),daily:true,now});}
+ if(later.length){const start=nextReleaseDay(posting.list().filter(p=>!later.some(l=>l.id===p.id)),now);posting.schedule(later.map(p=>p.id),{start,times:settings.times,zone:releaseZone(),daily:true,uploadNow:!!settings.uploadNow,now});}
  const result={now:first.map(p=>p.id),scheduled:later.map(p=>p.id),failed:made.filter(p=>!p.id),at:new Date(now).toISOString()};
- store.update(job.id,{autoPosted:result,...(first.length||later.length?{message:`${job.message||'Clips are ready'} · auto-post: ${first.length} uploading now, ${later.length} scheduled`}:{})});if(youtube?.status?.().connected&&first.length)posting.tick().catch(()=>{});return result;}
+ store.update(job.id,{autoPosted:result,...(first.length||later.length?{message:`${job.message||'Clips are ready'} · auto-post: ${first.length} uploading now, ${later.length} scheduled`}:{})});if(youtube?.status?.().connected&&(first.length||settings.uploadNow&&later.length))posting.tick().catch(()=>{});return result;}

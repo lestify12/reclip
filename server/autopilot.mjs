@@ -7,7 +7,7 @@ import {helix,parseDuration} from './twitch-clips.mjs';import {parseSourceUrl,jo
 import {EDIT_TEMPLATES} from './templates.mjs';import {autoPostJob} from './autopost.mjs';import {releaseZone} from './zone.mjs';
 
 export const AUTOPILOT_DEFAULTS={enabled:false,everyHours:4,lookbackHours:24,maxSourcesPerRun:1,minViews:5000,twitch:{channels:[],categories:[]},youtube:{channels:[]},
- perDay:6,times:['02:00','06:00','10:00','14:00','18:00','22:00'],timeZone:'',template:'context-hit',outputFormat:'shorts',count:8,picker:'heuristic',titleStyle:'ai',madeForKids:false,skipWarnings:true};
+ perDay:6,times:['02:00','06:00','10:00','14:00','18:00','22:00'],timeZone:'',template:'context-hit',outputFormat:'shorts',count:8,picker:'heuristic',titleStyle:'ai',madeForKids:false,skipWarnings:true,uploadNow:false};
 const TIME=/^([01]\d|2[0-3]):[0-5]\d$/,LOGIN=/^[a-z0-9_]{3,25}$/;
 const int=(v,lo,hi,msg)=>{const n=Number(v);if(!Number.isInteger(n)||n<lo||n>hi)throw new Error(msg);return n;};
 const list=(v,max,msg)=>{if(!Array.isArray(v))throw new Error(msg);const out=[...new Set(v.map(s=>String(s).trim()).filter(Boolean))];if(out.length>max)throw new Error(msg);return out;};
@@ -15,7 +15,7 @@ const list=(v,max,msg)=>{if(!Array.isArray(v))throw new Error(msg);const out=[..
 /** Checked config. Unknown keys are dropped; every limit says what is allowed. */
 export function validateAutopilot(input={}){
  const s={...AUTOPILOT_DEFAULTS,...input,twitch:{...AUTOPILOT_DEFAULTS.twitch,...(input.twitch||{})},youtube:{...AUTOPILOT_DEFAULTS.youtube,...(input.youtube||{})}};
- if(typeof s.enabled!=='boolean'||typeof s.madeForKids!=='boolean'||typeof s.skipWarnings!=='boolean')throw new Error('Invalid Auto-pilot switch');
+ if(typeof s.enabled!=='boolean'||typeof s.madeForKids!=='boolean'||typeof s.skipWarnings!=='boolean'||typeof s.uploadNow!=='boolean')throw new Error('Invalid Auto-pilot switch');
  const channels=list(s.twitch.channels,30,'Watch at most 30 Twitch streamers').map(c=>c.toLowerCase().replace(/^https?:\/\/(www\.)?twitch\.tv\//,'').replace(/\/.*$/,''));
  const bad=channels.find(c=>!LOGIN.test(c));if(bad)throw new Error(`"${bad}" is not a Twitch login (letters, numbers and _ only)`);
  const times=list(s.times,6,'Choose 1–6 daily release times').sort();if(!times.length||times.some(t=>!TIME.test(t)))throw new Error('Choose 1–6 daily release times (HH:MM)');
@@ -27,7 +27,7 @@ export function validateAutopilot(input={}){
   maxSourcesPerRun:int(s.maxSourcesPerRun,1,3,'Clip 1–3 sources per run'),minViews:int(s.minViews,0,1e9,'Minimum views must be 0 or more'),
   twitch:{channels,categories:list(s.twitch.categories,10,'Watch at most 10 Twitch categories')},youtube:{channels:list(s.youtube.channels,30,'Watch at most 30 YouTube channels')},
   perDay:Math.min(int(s.perDay,1,6,'Schedule 1–6 clips a day'),times.length),times,timeZone:releaseZone(),template:s.template,outputFormat:s.outputFormat,
-  count:int(s.count,3,24,'Find 3–24 clips per source'),picker:s.picker,titleStyle:s.titleStyle,madeForKids:s.madeForKids,skipWarnings:s.skipWarnings};
+  count:int(s.count,3,24,'Find 3–24 clips per source'),picker:s.picker,titleStyle:s.titleStyle,madeForKids:s.madeForKids,skipWarnings:s.skipWarnings,uploadNow:s.uploadNow};
 }
 export const autopilotFile=root=>path.join(root,'posting','autopilot.json');
 /** The whole file: {config, used, log}. Broken or missing files give the defaults. */
@@ -149,7 +149,7 @@ export class AutopilotEngine{
  /** Called when a project finishes: schedule an Auto-pilot project's best clips at the daily times. Others are ignored. */
  async onDone(id){let job;try{job=this.store.get(id);}catch{return null;}if(!job.autopilot||job.status!=='complete'||job.autoPosted||this.handled.has(id))return null;this.handled.add(id);
   const c=this.config();
-  try{const r=await this.autoPost(job,{store:this.store,posting:this.posting,youtube:this.youtube,settings:{enabled:true,postNow:0,maxScheduled:c.perDay,times:c.times,titleStyle:c.titleStyle==='hook'?'hook':'standard',madeForKids:c.madeForKids,skipWarnings:c.skipWarnings}});
+  try{const r=await this.autoPost(job,{store:this.store,posting:this.posting,youtube:this.youtube,settings:{enabled:true,postNow:0,maxScheduled:c.perDay,times:c.times,titleStyle:c.titleStyle==='hook'?'hook':'standard',madeForKids:c.madeForKids,skipWarnings:c.skipWarnings,uploadNow:c.uploadNow}});
    const n=r?.scheduled?.length||0;this.log(n?'info':'warn',n?`Scheduled ${n} clip${n>1?'s':''} from "${job.autopilot.title||job.title}"`:`No clips from "${job.autopilot.title||job.title}" were ready to schedule`);return r;}
   catch(e){this.store.update(id,{autoPosted:{error:e.message,at:new Date(this.now()).toISOString()}});this.log('error',`Couldn’t schedule "${job.autopilot.title||job.title}": ${e.message}`);return null;}}
 }

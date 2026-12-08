@@ -33,7 +33,7 @@ export async function googleApiError(response,fallback){
  let data={};try{data=await response.json();}catch{/* not JSON */}
  const e=data?.error,reasons=[e?.errors?.[0]?.reason,e?.status,...(e?.details||[]).map(d=>d?.reason),typeof e==='string'?e:null].filter(Boolean);
  const fix=reasons.map(googleFix).find(Boolean);
- return new Error(fix||`${fallback} (${reasons[0]||`HTTP ${response.status}`}). See the YouTube setup guide: ${SETUP_GUIDE}`);
+ const error=new Error(fix||`${fallback} (${reasons[0]||`HTTP ${response.status}`}). See the YouTube setup guide: ${SETUP_GUIDE}`);error.reason=reasons[0]||'';return error;
 }
 
 /** Checks a pasted or chosen client JSON before saving, with a message for each usual mistake. */
