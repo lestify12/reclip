@@ -1,7 +1,18 @@
 import fs from 'node:fs';import path from 'node:path';import {createHash} from 'node:crypto';import {writeJsonAtomic} from './atomic.mjs';
 // Every finished YouTube upload, from the posting calendar or an automation, kept in one file so a clip never goes up twice by accident.
 // The log outlives the posts themselves: deleting a draft folder or a whole project does not forget what is already on the channel.
-const titleKey=t=>String(t||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+export const titleKey=t=>String(t||'').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+/**
+ * `title` when no title in `taken` (a Set of titleKey values) reads the same, else the first free one of `options`, else
+ * the title marked "(Part 2)", "(Part 3)"… before its trailing emoji, within `max` characters. The repeat check below
+ * skips any upload whose title is already on the channel, so clips of one project must never share one.
+ */
+export function distinctTitle(title,taken,{options=[],max=100}={}){
+ const free=t=>!!titleKey(t)&&!taken.has(titleKey(t));title=String(title||'');if(!titleKey(title)||free(title))return title;
+ for(const o of options)if(o&&String(o).length<=max&&free(o))return String(o);
+ const [,body,tail]=title.match(/^(.*?)((?:\s*[\p{Extended_Pictographic}\u200D\uFE0F\u{1F3FB}-\u{1F3FF}]+)*)$/su);
+ for(let n=2;;n++){const mark=` (Part ${n})`,room=Math.max(1,max-mark.length-tail.length),head=body.length>room?body.slice(0,room).replace(/\s+\S*$/,''):body,t=`${head}${mark}${tail}`;if(free(t))return t;}
+}
 const videoKey=url=>{const m=String(url||'').match(/(?:v=|youtu\.be\/|shorts\/|live\/)([\w-]{11})/);return m?m[1]:String(url||'');};
 /** Seconds two source ranges share, as a share of the shorter one. */
 const overlap=(a,b)=>{const shared=Math.min(a.end,b.end)-Math.max(a.start,b.start),shorter=Math.min(a.end-a.start,b.end-b.start);return shared>0&&shorter>0?shared/shorter:0;};

@@ -1,6 +1,6 @@
 import {chatSignal} from './twitch-chat.mjs';import {lessonBonus} from './learning.mjs';import {gameKeeps,ACTION_KEEP} from './signals.mjs';
 import {randomUUID} from 'node:crypto';
-import {laugh,strong,clipCue,clamp,maskProfanity,dropProfanity,loudness,cueSums,categoryScores} from './moments.mjs';import {clipPeople} from './people.mjs';import {EDIT_TEMPLATES} from './templates.mjs';import {crowdWeight} from './twitch-clips.mjs';
+import {laugh,strong,clipCue,clamp,maskProfanity,dropProfanity,hasProfanity,loudness,cueSums,categoryScores} from './moments.mjs';import {clipPeople} from './people.mjs';import {EDIT_TEMPLATES} from './templates.mjs';import {crowdWeight} from './twitch-clips.mjs';
 const CATEGORIES=['funny','highlight','clippable'];
 /** Shorts play at most 60 s (longer ones are blocked worldwide once a Content ID claim lands); the source window may run to 90 s because pauses are trimmed. */
 export const PLAY_MAX=60,SPAN_MAX=90;
@@ -28,6 +28,21 @@ function quotable(line){const s=dropProfanity(String(line||'').replace(/\s+/g,' 
 // A quote earns a title only if it says something: no repeated words, at least two words that are not filler.
 const FILLER=new Set('okay ok alright yeah yes no like bro uh um oh yo so go what wait huh man dude bruh just the a and i you it is'.split(' '));
 const meaningful=q=>{const w=q.toLowerCase().match(/[\p{L}\p{N}']+/gu)||[];return new Set(w).size===w.length&&w.filter(x=>!FILLER.has(x)).length>=2;};
+// Words that say nothing about what a clip is about; a quote needs two other words (of 4+ letters, or a number).
+const VAGUE=new Set("that this there then they them what when just really kind know mean think going gonna wanna gotta right good thing things okay yeah chat guys said says some something very much more than also even still here where which would could should because about into your you're it's that's i'm don't can't he's she's we're they're".split(' '));
+/**
+ * Short quotes from the clip (3-8 words, no swearing, no stutter), the most specific first: names, numbers and content
+ * words, like “97 was the best year”. Material for titles that say what this clip is about when no AI title exists.
+ */
+export function clipQuotes(text,{min=3,max=8,chars=44}={}){
+ const seen=new Set(),out=[];
+ for(const part of String(text||'').split(/(?<=[.!?,;])\s+/)){
+  const s=part.replace(/\s+-(?=\p{L})/gu,'-').replace(leadFiller,'').replace(/^[,.;:\s-]+/,'').replace(/[,;:.\s-]+$/,'').trim(),w=s.toLowerCase().match(/[\p{L}\p{N}']+/gu)||[];
+  if(w.length<min||w.length>max||s.length>chars||hasProfanity(s)||new Set(w).size<w.length||seen.has(w.join(' ')))continue;seen.add(w.join(' '));
+  const solid=w.filter(x=>!FILLER.has(x)&&!VAGUE.has(x)&&(x.length>=4||/\d/.test(x)));if(solid.length<2)continue;
+  out.push({s:s[0].toUpperCase()+s.slice(1),score:solid.length*2+(s.slice(1).match(/\b\p{Lu}\p{Ll}+|\d+/gu)||[]).length*2});}
+ return out.sort((a,b)=>b.score-a.score).map(x=>x.s);
+}
 /**
  * Local "who did what" titles when no AI key is set, built only from evidence: the subject is the host (from the channel)
  * or a person named in/near the clip; the action comes from the reaction cues; otherwise a short clean quote from the peak.
@@ -46,7 +61,10 @@ export function localTitles(text,{category='clippable',peakText='',people=[],cou
  let title;
  if(action)title=`${subject.name} ${action}${guest&&`${subject.name} ${action} With ${guest.short}`.length<=60?` With ${guest.short}`:''}`;
  else if(shortQuote)title=/\?$/.test(shortQuote)?`${subject.name} Asks “${titleCase(shortQuote)}”`:loudPeak&&/!$/.test(shortQuote)?`${subject.name} Yells “${titleCase(shortQuote)}”`:`${subject.name}: “${titleCase(shortQuote)}”`;
- else title=`${subject.name} Reacts ${guest?`With ${guest.short}`:'Live On Stream'}`;
+ else{
+  // Rather than a title every clip could share ("Reacts Live On Stream"), quote what is said in this one.
+  const said=guest?'':clipQuotes(text).map(q=>`${subject.name}: “${titleCase(q)}”`).find(t=>t.length<=60);
+  title=said||`${subject.name} Reacts ${guest?`With ${guest.short}`:'Live On Stream'}`;}
  if(title.length>60)title=title.replace(subject.name,subject.short);
  title=titleCase(maskProfanity(title)).slice(0,60);
  let hook=title;

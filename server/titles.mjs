@@ -1,6 +1,6 @@
 import {placeLabels,withLabels} from './meme-edit.mjs';import {validateOptions} from './options.mjs';
 import {writeClipBatchAI,metadataProviders} from './metadata-ai.mjs';import {publicationMetadata,sourceName,templateMetadata,packageWithTemplate,shapeTitle,stripEmoji,hostName} from './context.mjs';import {EDIT_TEMPLATES} from './templates.mjs';
-import {streamPeople,clipPeople} from './people.mjs';import {localTitles} from './selection.mjs';import {maskProfanity} from './moments.mjs';import {cueSums} from './moments.mjs';
+import {streamPeople,clipPeople} from './people.mjs';import {localTitles,clipQuotes,titleCase} from './selection.mjs';import {titleKey,distinctTitle} from './upload-log.mjs';import {maskProfanity} from './moments.mjs';import {cueSums} from './moments.mjs';
 // Hooks, clip titles and YouTube packaging for every clip in a project: one batched AI request when a key is set,
 // local who-did-what titles otherwise. Owner edits (titleEdited, hookEdited, owner-edited metadata) are never replaced.
 const textIn=(words,a,b)=>words.filter(w=>w.end>a&&w.start<b).map(w=>w.text).join(' ').replace(/\s+/g,' ').trim();
@@ -25,7 +25,9 @@ export const youtubeTitle=(title,clip,job,people=[],{templates=EDIT_TEMPLATES,k=
 const tidy=t=>String(t||'').replace(/\b([Aa]) (?=[aeiouAEIOU])/g,'$1n ').replace(/\s+/g,' ').trim();
 const escapeRe=s=>s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'),wordRe=w=>new RegExp(`(^|[^\\p{L}\\p{N}])${escapeRe(w)}(?=$|[^\\p{L}\\p{N}])`,'iu');
 function usableHook(hook,people){const h=tidy(hook);if(!h||/^["“'‘]/.test(h)||/["”]$/.test(h)||/^(\S+ ){1,2}reacts( live)?( on stream)?$/i.test(h))return false;const names=people.flatMap(p=>[p.name,p.short]).filter(Boolean);return !names.length||names.some(n=>wordRe(n).test(h));}
-function hookFromTitle(title,people){let h=tidy(title);for(const p of people)if(p.short&&p.short!==p.name)h=h.replace(wordRe(p.name),m=>m.replace(new RegExp(escapeRe(p.name),'i'),p.short));h=h.replace(/\s+(on stream|live on stream|at the (amp )?(halloween )?party)$/i,'');const w=h.split(' ');return w.length>7?w.slice(0,7).join(' '):h;}
+function hookFromTitle(title,people){let h=tidy(title);for(const p of people)if(p.short&&p.short!==p.name)h=h.replace(wordRe(p.name),m=>m.replace(new RegExp(escapeRe(p.name),'i'),p.short));h=h.replace(/\s+(on stream|live on stream|at the (amp )?(halloween )?party)$/i,'');const w=h.split(' ');if(w.length<=7)return h;const cut=w.slice(0,7).join(' ');
+ // A quote cut short is closed with an ellipsis instead of left hanging (“Is He on a Carbs…”).
+ return cut.split('“').length>cut.split('”').length?`${cut.replace(/[\s,.;:!?-]+$/,'')}…”`:cut;}
 // Hooks are drawn by the renderer, whose fonts have no emoji glyphs, so emoji never reach them.
 export const pickHook=(candidate,title,people)=>{const c=stripEmoji(candidate),t=stripEmoji(title);return usableHook(c,people)?tidy(c):hookFromTitle(t,people);};
 
@@ -50,6 +52,24 @@ const genzVoice=(clip,job,templates)=>(templateMetadata(clip,job,templates)?.hoo
 export const titleOptions=(...list)=>{const seen=new Set();return list.flat().map(t=>tidy(t)).filter(t=>{const key=stripEmoji(t).toLowerCase();return t&&t.length<=60&&!seen.has(key)&&seen.add(key);}).slice(0,3);};
 /** Whether a clip's edit asks for meme action labels (its own settings over the project's, template defaults included). */
 export const wantsLabels=(clip,job)=>{try{return validateOptions({...job.options,...clip.settings}).actionLabels;}catch{return false;}};
+/**
+ * No two clips of one project share a clip title or a YouTube title: viewers see the repeat, and the upload log skips
+ * an upload whose title is already on the channel. Owner edits keep theirs; any other repeat moves to an unused title
+ * option, then a quote from its own transcript, then "(Part 2)".
+ */
+export function distinctTitles(clips,items,job,{templates=EDIT_TEMPLATES}={}){
+ const owned=c=>c.metadata?.generatedBy==='owner edited',titles=new Set(clips.filter(c=>c.titleEdited).map(c=>titleKey(c.title))),youtube=new Set(clips.filter(owned).map(c=>titleKey(c.metadata.title)));
+ return clips.map((c,k)=>{
+  const {people=[],text=''}=items[k]||{};let next=c;
+  if(!c.titleEdited){
+   const said=clipQuotes(text).map(q=>`${people[0]?.name||'Streamer'}: “${titleCase(q)}”`),title=distinctTitle(c.title,titles,{options:[...(c.titleOptions||[]).map(stripEmoji),...said],max:60});
+   if(title!==c.title){next={...c,title,titleOptions:titleOptions(youtubeTitle(title,c,job,people,{templates,max:60}),c.titleOptions||[])};
+    // Local packaging is rebuilt from the new title; an AI YouTube title stands on its own and is only checked below.
+    if(next.metadata&&!owned(c)&&/^local/.test(c.metadata.generatedBy||''))next.metadata=localMetadata(next,job,people,{templates});}
+   titles.add(titleKey(next.title));}
+  if(next.metadata&&!owned(c)){const t=distinctTitle(next.metadata.title,youtube,{options:next.titleOptions,max:100});if(t!==next.metadata.title)next={...next,metadata:{...next.metadata,title:t}};youtube.add(titleKey(t));}
+  return next;});
+}
 export async function titleClips(job,clips,transcript,{folder,env=process.env,fetchImpl,client,onStage,templates=EDIT_TEMPLATES}={}){
  const words=transcript.words||[],stream=streamPeople(job,{folder}),cues=cueSums(words),yt=(t,c,people,k)=>youtubeTitle(t,c,job,people,{templates,k,max:60});
  const items=clips.map((c,index)=>{
@@ -62,7 +82,7 @@ export async function titleClips(job,clips,transcript,{folder,env=process.env,fe
  // Local titles first, so every clip has a who-did-what title even if the AI call fails.
  let out=clips.map((c,k)=>{const {local,people}=items[k],title=c.titleEdited?c.title:tidy(local.title),hook=c.hookEdited?c.hook:(genzVoice(c,job,templates)&&genzHook(title,people))||pickHook(local.hook,title,people);const next={...c,title,hook,...(!c.hookEdited&&genzVoice(c,job,templates)?{hookVoice:'genz'}:{}),titleOptions:titleOptions(yt(title,c,people)),titleSource:c.titleEdited?'owner':'local',settings:{...c.settings,...(c.hookEdited?{}:{hookText:hook})}};return {...next,metadata:c.metadata?.generatedBy==='owner edited'?c.metadata:localMetadata(next,job,people,{templates})};});
  let aiTitles={status:'skipped',provider:null,model:null};
- if(!metadataProviders(env).length&&!client)return {clips:out,aiTitles:{...aiTitles,error:'No AI key set; using local titles'}};
+ if(!metadataProviders(env).length&&!client)return {clips:distinctTitles(out,items,job,{templates}),aiTitles:{...aiTitles,error:'No AI key set; using local titles'}};
  onStage?.('Writing hooks and titles');
  try{
   const result=await writeClipBatchAI({format:job.options?.outputFormat||'shorts',sourceTitle:sourceName(job.title),contextText:job.options?.contextText||'',sourceUrl:job.source?.url||'',clips:clips.map((c,k)=>{const template=templateMetadata(c,job,templates);return {index:k,category:c.category,duration:c.end-c.start,people:items[k].people,peakLine:items[k].peakLine,transcript:items[k].text,...(template?{template,seed:c.id||k}:{}),...(wantsLabels(c,job)?{labels:true}:{})};})},{env,...(fetchImpl?{fetchImpl}:{}),...(client?{client}:{})});
@@ -73,5 +93,5 @@ export async function titleClips(job,clips,transcript,{folder,env=process.env,fe
    const metadata=c.metadata?.generatedBy==='owner edited'?c.metadata:shaped||localMetadata(next,job,people,{templates});const labels=a.labels&&wantsLabels(c,job)?placeLabels(a.labels,words,c):null;return {...next,metadata,...(labels?{effects:withLabels(c.effects,labels)}:{})};});
   aiTitles={status:'done',provider:result.provider,model:result.model,...(result.partial?{error:`Some clips kept local titles: ${result.error}`}:{})};
  }catch(error){aiTitles={status:'failed',provider:metadataProviders(env)[0]||null,model:null,error:error.message};}
- return {clips:out,aiTitles};
+ return {clips:distinctTitles(out,items,job,{templates}),aiTitles};
 }

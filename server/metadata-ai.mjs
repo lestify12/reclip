@@ -95,7 +95,8 @@ async function askOpenProvider(id,{schema,system,user,env,fetchImpl,retryDelays,
  if(!response.ok)throw new Error(`${p.label} request failed (HTTP ${response.status})${detail?`: ${detail}`:''}.`);
  const data=await response.json(),text=String(data.choices?.[0]?.message?.content||'').trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,'');
  let parsed;try{parsed=schema.safeParse(JSON.parse(text));}catch{parsed={success:false};}
- if(!parsed.success)throw new Error(`${p.label} returned metadata in an unexpected shape. Try again.`);
+ // A malformed reply is not the provider's last word: the next model or provider gets the same request.
+ if(!parsed.success)throw Object.assign(new Error(`${p.label} returned metadata in an unexpected shape. Try again.`),{shape:true});
  return {data:parsed.data,model:data.model||model,provider:id};
 }
 
@@ -107,8 +108,10 @@ export async function askAI({schema,system,user,maxTokens=16000,timeout=90000},{
  // `skip` lets a multi-request batch stop retrying a provider that already proved busy.
  for(const provider of providers.filter(p=>p!=='claude'&&!skip?.has(p))){
   const models=modelsOf(OPEN_PROVIDERS[provider],env);
-  for(const [k,model] of models.entries()){try{return await askOpenProvider(provider,{schema,system,user,env,fetchImpl,retryDelays:k<models.length-1?retryDelays.slice(0,1):retryDelays,timeout,model});}catch(error){if(!error.busy)throw error;lastError=error;}}
-  skip?.add(provider);
+  let busy=false;
+  for(const [k,model] of models.entries()){try{return await askOpenProvider(provider,{schema,system,user,env,fetchImpl,retryDelays:k<models.length-1?retryDelays.slice(0,1):retryDelays,timeout,model});}catch(error){if(!error.busy&&!error.shape)throw error;lastError=error;busy||=!!error.busy;}}
+  // Only a busy provider sits out the rest of a batch; one bad-shaped reply does not.
+  if(busy)skip?.add(provider);
  }
  if(skip&&!lastError&&!providers.includes('claude'))throw new Error('Every AI provider is busy right now.');
  if(!providers.includes('claude'))throw lastError;
@@ -147,7 +150,9 @@ const BatchClip=z.object({
  tags:z.array(z.string()).default([]).describe('8-15 specific search tags'),
  labels:z.array(z.object({text:z.string().describe('1-3 word action in caps, no asterisks'),after:z.string().describe('The exact 2-5 consecutive transcript words spoken right before the action')})).optional().describe('Only when the clip asks for action labels')
 });
-const Batch=z.preprocess(v=>Array.isArray(v)?{clips:v}:v?.clip&&!v.clips?{clips:[v.clip]}:v,z.object({clips:z.array(BatchClip)}));
+// One malformed entry (no hook, index "Clip 3") must not throw away the rest of the batch: it is dropped and that clip asked again.
+const batchShape=v=>Array.isArray(v)?{clips:v}:v?.clip&&!v.clips?{clips:[v.clip]}:v;
+const Batch=z.preprocess(v=>{const b=batchShape(v);if(!Array.isArray(b?.clips))return b;return {...b,clips:b.clips.map(c=>c&&typeof c==='object'&&typeof c.index==='string'&&/\d/.test(c.index)?{...c,index:c.index.match(/\d+/)[0]}:c).filter(c=>BatchClip.safeParse(c).success)};},z.object({clips:z.array(BatchClip)}));
 // Meme-edit labels narrate what the speaker does, the way clip editors write *GETS FAT*; they must come from the clip's own words.
 export const LABEL_RULE='Action labels: also return 1-4 labels naming a physical action or reveal that the speaker says or plainly shows by their own words (like GETS FAT, RUNS, FALLS, SHOWS PHONE), 1-3 words each, never an opinion, name or insult; each with `after`, copied exactly from the transcript: the 2-5 consecutive words spoken just before it happens. Return no labels when nothing physical happens.';
 export function batchPrompt({format='shorts',sourceTitle,contextText,sourceUrl,clips}){
@@ -173,7 +178,11 @@ export async function writeClipBatchAI(input,{chunk=6,...options}={}){
  const skip=new Set();
  // Chunks keep each request inside free-tier token-per-minute limits; a failed chunk leaves its clips on local titles.
  const byIndex=new Map();let model=null,provider=null,lastError=null;
- for(let k=0;k<input.clips.length;k+=chunk){try{const r=await askAI({schema:Batch,system:SYSTEM,user:batchPrompt({...input,clips:input.clips.slice(k,k+chunk)}),maxTokens:16000,timeout:60000},{...options,skip});const asked=input.clips.slice(k,k+chunk),fit=r.data.clips.length===asked.length&&!r.data.clips.every(c=>asked.some(x=>x.index===c.index));r.data.clips.forEach((c,n)=>byIndex.set(fit?asked[n].index:c.index,c));model??=r.model;provider??=r.provider;}catch(error){lastError=error;}}
+ const ask=async(list,size)=>{for(let k=0;k<list.length;k+=size){try{const asked=list.slice(k,k+size),r=await askAI({schema:Batch,system:SYSTEM,user:batchPrompt({...input,clips:asked}),maxTokens:16000,timeout:60000},{...options,skip});const fit=r.data.clips.length===asked.length&&!r.data.clips.every(c=>asked.some(x=>x.index===c.index));r.data.clips.forEach((c,n)=>{const index=fit?asked[n].index:c.index;if(asked.some(x=>x.index===index))byIndex.set(index,c);});model??=r.model;provider??=r.provider;}catch(error){lastError=error;}}};
+ await ask(input.clips,chunk);
+ // Clips a failed or short reply left out are asked once more in smaller requests, so one bad reply does not leave
+ // a whole chunk on generic local titles.
+ const missing=input.clips.filter(c=>!byIndex.has(c.index));if(missing.length){lastError=null;await ask(missing,Math.max(1,Math.ceil(chunk/2)));}
  if(!byIndex.size)throw lastError||new Error('The AI returned no titles.');
  const clips=input.clips.map(c=>{
   const a=byIndex.get(c.index);if(!a)return {index:c.index};
@@ -187,5 +196,6 @@ export async function writeClipBatchAI(input,{chunk=6,...options}={}){
   const alts=[...new Set((a.altTitles||[]).slice(0,2).map(t=>titleCase(fix(cutWords(dropProfanity(clean(t)).replace(/\s+/g,' '),60)))))].filter(t=>wordsOf(stripEmoji(t))>=3&&named(t)&&stripEmoji(t)!==title).map((t,n)=>shape(t,n+2,60));
   return {index:c.index,...(c.labels&&Array.isArray(a.labels)?{labels:a.labels.slice(0,6)}:{}),...(alts.length?{altTitles:alts}:{}),...(hook&&wordsOf(hook)<=(genz?10:6)&&hook.length<=(genz?48:60)&&named(hook)?{hook}:{}),...(wordsOf(title)>=3&&named(title)?{title}:{}),...(named(draft.title)&&draft.title.length>=10?{metadata:{title:draft.title,description:draft.description,tags:draft.tags}}:{})};
  });
- return {clips,model,provider,partial:!!lastError,error:lastError?.message};
+ const left=input.clips.filter(c=>!byIndex.has(c.index)).length;
+ return {clips,model,provider,partial:left>0,error:left?lastError?.message||`The AI left out ${left} clip${left>1?'s':''}.`:undefined};
 }

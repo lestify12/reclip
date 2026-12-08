@@ -3,7 +3,7 @@
 // later by a new channel got 0–2 views), the rest are spread over the next days at fixed release times.
 // Off until the owner turns it on. Every safety of the calendar still applies: repeats of anything already uploaded
 // are skipped by the upload log, and YouTube's upload quota (about 6 uploads a day) is respected by daily batches.
-import fs from 'node:fs';import path from 'node:path';import {writeJsonAtomic} from './atomic.mjs';import {probe} from './process.mjs';import {publicationMetadata} from './context.mjs';import {releaseZone,localDay,addDays} from './zone.mjs';
+import fs from 'node:fs';import path from 'node:path';import {writeJsonAtomic} from './atomic.mjs';import {probe} from './process.mjs';import {publicationMetadata} from './context.mjs';import {releaseZone,localDay,addDays} from './zone.mjs';import {titleKey,distinctTitle} from './upload-log.mjs';
 
 export const AUTOPOST_DEFAULTS={enabled:false,postNow:2,times:['12:00','18:00','21:00'],maxScheduled:9,titleStyle:'hook',madeForKids:false,skipWarnings:true};
 export function validateAutopost(input={}){const s={...AUTOPOST_DEFAULTS,...input};
@@ -47,8 +47,11 @@ export async function autoPostJob(job,{store,posting,youtube,settings,probeFile=
  if(!settings?.enabled)return null;if(job.autoPosted)return {now:[],scheduled:[],skipped:'already auto-posted'};
  const host=job.host?.short||job.host?.name||'',inCalendar=new Set(posting.list().filter(p=>p.source?.jobId===job.id).map(p=>p.source.clipId));
  const picks=postable(job,settings).filter(x=>!inCalendar.has(x.clip.id)).slice(0,settings.postNow+settings.maxScheduled),made=[];
+ // Titles already taken by this project's posts or by anything on the channel: the upload log skips a repeat title as "already posted".
+ const taken=new Set([...posting.list().filter(p=>p.source?.jobId===job.id).map(p=>p.metadata?.title),...(youtube?.uploadLog?.list?.()||[]).map(e=>e.title)].map(titleKey).filter(Boolean));
  for(const {clip,output} of picks){const file=path.join(store.folder(job.id),'exports',output.filename);if(!fs.existsSync(file))continue;
-  const base=clip.metadata||publicationMetadata(clip,job),title=settings.titleStyle==='hook'?hookTitle(clip,base,host,gameTag(`${job.title} ${clip.title}`)):null,metadata={...base,...(title?{title}:{})};
+  const base=clip.metadata||publicationMetadata(clip,job),hooked=settings.titleStyle==='hook'?hookTitle(clip,base,host,gameTag(`${job.title} ${clip.title}`)):null;
+  const title=distinctTitle(hooked||base.title,taken,{options:[...(hooked?[base.title]:[]),...(clip.titleOptions||[])]}),metadata={...base,title};taken.add(titleKey(title));
   try{const media=await probeFile(file);made.push(posting.create(file,media,{format:'shorts',metadata,settings:{privacy:'public',madeForKids:settings.madeForKids},label:clip.title,source:{jobId:job.id,clipId:clip.id}}));}
   catch(e){made.push({error:e.message,clipId:clip.id});}}
  const ok=made.filter(p=>p.id),first=ok.slice(0,settings.postNow),later=ok.slice(settings.postNow);
