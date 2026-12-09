@@ -32,6 +32,7 @@ test('auto-post: best clean clips first; the top ones upload now as public, the 
  assert.match(job.message,/auto-post: 2 uploading now, 2 scheduled/);
  assert.equal((await autoPostJob(job,{store,posting,settings:validateAutopost({enabled:true}),now})).skipped,'already auto-posted');
  assert.equal(nextReleaseDay(posting.list(),now),'2026-11-21','the next project starts the day after the last scheduled post');
+ assert.equal(nextReleaseDay([{state:'scheduled',videoId:'v',settings:{privacy:'schedule',publishAt:'2026-11-22T10:00:00Z'}}],now,'Asia/Manila'),'2026-11-23','a day already uploaded to YouTube counts as taken');
  assert.equal(await autoPostJob(job,{store,posting,settings:validateAutopost({enabled:false})}),null,'off by default');
  fs.rmSync(root,{recursive:true,force:true});
 });

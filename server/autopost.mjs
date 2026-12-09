@@ -34,9 +34,9 @@ export function hookTitle(clip,meta,host,game=''){const hook=String(clip.setting
 export function postable(job,{skipWarnings=true}={}){const out=[];for(const c of job.clips||[]){if(c.kept===false||c.dirty||c.exportError)continue;const e=(job.exports||[]).find(x=>x.clipId===c.id);if(!e)continue;if(skipWarnings&&Array.isArray(e.checks)&&e.checks.length)continue;out.push({clip:c,output:e});}
  return out.sort((a,b)=>(b.clip.score||0)-(a.clip.score||0));}
 
-/** The first release day (YYYY-MM-DD, in the release time zone) after the latest day already scheduled, or today. */
+/** The first release day (YYYY-MM-DD, in the release time zone) after the latest day already scheduled, or today. Clips already uploaded and waiting on YouTube count too. */
 export function nextReleaseDay(posts,now=Date.now(),zone=releaseZone()){const day=t=>localDay(t,zone);let last=null;
- for(const p of posts)if(p.state==='draft'&&p.settings?.privacy==='schedule'&&Date.parse(p.settings.publishAt)>now){const d=day(Date.parse(p.settings.publishAt));if(!last||d>last)last=d;}
+ for(const p of posts)if((p.state==='draft'||p.state==='scheduled')&&p.settings?.privacy==='schedule'&&Date.parse(p.settings.publishAt)>now){const d=day(Date.parse(p.settings.publishAt));if(!last||d>last)last=d;}
  if(!last)return day(now);return addDays(last,1);}
 
 /**
