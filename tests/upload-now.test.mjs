@@ -39,3 +39,14 @@ test('a post that would release before the limit resets is flagged instead of wa
 test('the quota resets just after midnight Pacific',()=>{
  const at=quotaReset(Date.parse('2030-06-01T12:00:00Z'));assert.equal(at,'2030-06-02T07:05:00.000Z','PDT is UTC-7');
  assert.equal(quotaReset(Date.parse('2030-01-01T12:00:00Z')),'2030-01-02T08:05:00.000Z','PST is UTC-8');});
+
+test('a replacement for a post already on YouTube keeps its release time and is not skipped as a repeat',async()=>{
+ const seen=[];const {root,q,make}=setup(async a=>{seen.push(a.allowRepeat);return {videoId:'v'+seen.length,url:'u'};});
+ try{const p=make('first');q.save({...q.get(p.id),source:{jobId:'j',clipId:'c'},settings:{privacy:'schedule',publishAt:new Date(Date.now()+86400000).toISOString(),madeForKids:false}});
+  await q.run([p.id]);assert.equal(q.get(p.id).videoId,'v1');
+  const f=path.join(root,'fixed.mp4');fs.writeFileSync(f,'fixed');const r=q.replacement(p.id,f,media);
+  assert.deepEqual(r.replaces,{id:p.id,videoId:'v1'});assert.equal(q.get(p.id).replacedBy,r.id);
+  assert.equal(r.settings.publishAt,q.get(p.id).settings.publishAt);assert.equal(r.metadata.title,'first');assert.ok(q.due(Date.now()+1000).some(x=>x.id===r.id),'uploads on its own');
+  assert.throws(()=>q.replacement(p.id,f,media),/already has a replacement/);
+  await q.run([r.id]);assert.equal(q.get(r.id).state,'scheduled');assert.deepEqual(seen,[false,true]);}
+ finally{fs.rmSync(root,{recursive:true,force:true});}});
