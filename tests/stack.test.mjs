@@ -1,5 +1,5 @@
 import test from 'node:test';import assert from 'node:assert/strict';
-import {stackPanels,defaultGameBox,stackFilters,stackPlan,validBox,SPLIT_MIN,SPLIT_MAX} from '../server/stack.mjs';
+import {camOverlay,detectFacecam,stackPanels,defaultGameBox,stackFilters,stackPlan,validBox,SPLIT_MIN,SPLIT_MAX} from '../server/stack.mjs';
 import {coverRect} from '../web/src/logic.mjs';
 import {validateOptions} from '../server/options.mjs';
 import {videoFilters,SETTING_KEYS} from '../server/render.mjs';
@@ -62,7 +62,7 @@ test('stack options are validated and saved per clip',()=>{
 });
 
 // ---- Cam Split template: reaction zooms ----
-import fs from 'node:fs';import path from 'node:path';import {CACHE} from '../server/config.mjs';
+import fs from 'node:fs';import os from 'node:os';import path from 'node:path';import {CACHE} from '../server/config.mjs';
 import {reactionWindows,zoomBox,readPcm,ZOOM} from '../server/stack.mjs';
 import {formatFor} from '../server/remote.mjs';
 function wav(file,seconds,loudAt=[]){
@@ -131,4 +131,22 @@ test('Glow Card captions: pairs only around linking words or numbers, centred un
  const ass=makeAss([w('Probably',0)],{style:'comic-word',captionPosition:'seam',hookEnabled:false,duration:2});
  const at=ass.match(/\\an5\\pos\(540,(\d+)\)/);assert.ok(at,'centred anchor');const y=+at[1];assert.ok(Math.abs(y-CARD.captionY)<60,`caption at ${y}`);
  assert.ok(ass.includes('\\fnLuckiest Guy'));assert.match(ass,/PROBABLY/);assert.equal(validateOptions({captionPosition:'seam'}).captionPosition,'seam');
+});
+
+test('follow-face framing keeps a corner facecam by switching to the stacked layout',()=>{
+ const o=validateOptions({editTemplate:'context-hit',framing:'face'});
+ assert.equal(camOverlay(o,{found:true,box:[0,.4,.2,.25]}),true,'a facecam overlay goes on top');
+ assert.equal(camOverlay(o,{found:true,full:true,box:[0,0,1,1]}),false,'a camera filling the frame keeps face tracking');
+ assert.equal(camOverlay(o,{found:false}),false,'no cam: face tracking');
+ assert.equal(camOverlay(o,null),false);
+});
+
+test('a clip that misses the cam is checked against the cam already found in the stream',async t=>{
+ const dir=fs.mkdtempSync(path.join(os.tmpdir(),'facecam-')),out=path.join(dir,'c.facecam.json');t.after(()=>fs.rmSync(dir,{recursive:true,force:true}));
+ const calls=[],runWorker=async(_py,args)=>{calls.push(args);const k=args.indexOf('--known');fs.writeFileSync(args[2],JSON.stringify(k>0?{found:true,box:args[k+1].split(',').map(Number),method:'stream-edges'}:{found:false,box:null,full:false}));};
+ const miss=await detectFacecam({file:'v.mp4',start:10,end:40,out,runWorker});
+ assert.equal(miss.found,false);assert.ok(!calls[0].includes('--known'),'no stream cam yet');
+ const again=await detectFacecam({file:'v.mp4',start:10,end:40,out,runWorker,known:[0,.13,.2,.29]});
+ assert.equal(calls.length,2,'a cached miss is searched again once the stream cam is known');assert.deepEqual(again.box,[0,.13,.2,.29]);
+ await detectFacecam({file:'v.mp4',start:10,end:40,out,runWorker,known:[0,.13,.2,.29]});assert.equal(calls.length,2,'then the result is cached');
 });

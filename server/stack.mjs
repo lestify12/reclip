@@ -34,11 +34,13 @@ export function stackFilters({camBox,gameBox,top,bottom,zooms=[],face=null,style
  * Find the facecam in a clip's source range, cached per clip and range. `file` is the video to read (a full-quality
  * section for long streams) and `shift` its start in source time.
  */
-export async function detectFacecam({file,shift=0,start,end,out,signal,runWorker=run}){
- try{const saved=JSON.parse(fs.readFileSync(out,'utf8'));if(saved.start===start&&saved.end===end)return saved;}catch{}
+export async function detectFacecam({file,shift=0,start,end,out,signal,known=null,runWorker=run}){
+ // A miss is searched again once the stream's cam is known (or has moved), since that check can find it.
+ const asked=validBox(known)?known.join(','):'';
+ try{const saved=JSON.parse(fs.readFileSync(out,'utf8'));if(saved.start===start&&saved.end===end&&(saved.found||saved.full||!asked||saved.known===asked))return saved;}catch{}
  const tmp=out.replace(/\.json$/,'.tmp.json');
- await runWorker(PYTHON,[path.join(ROOT,'workers/facecam.py'),file,tmp,'--start',String(Math.max(0,start-shift)),'--end',String(end-shift)],{signal,timeout:10*60*1000,logFile:out.replace(/\.json$/,'.log')});
- const result={...JSON.parse(fs.readFileSync(tmp,'utf8')),start,end};fs.writeFileSync(out,JSON.stringify(result,null,2));fs.rmSync(tmp,{force:true});
+ await runWorker(PYTHON,[path.join(ROOT,'workers/facecam.py'),file,tmp,'--start',String(Math.max(0,start-shift)),'--end',String(end-shift),...(validBox(known)?['--known',known.join(',')]:[])],{signal,timeout:10*60*1000,logFile:out.replace(/\.json$/,'.log')});
+ const result={...JSON.parse(fs.readFileSync(tmp,'utf8')),start,end,...(asked?{known:asked}:{})};fs.writeFileSync(out,JSON.stringify(result,null,2));fs.rmSync(tmp,{force:true});
  return result;
 }
 
@@ -54,12 +56,15 @@ export function stackPlan(options,detected,sourceAspect=16/9){
  return {camBox:style==='card'?cardCamBox(camBox,face,sourceAspect):camBox,gameBox,top,bottom,face,style,note:`${style==='card'?'Glow card facecam':'Facecam on top'} · ${manual?'your box':'found automatically'}`};
 }
 
+/** Follow-face framing switches to the stacked layout when the clip has a facecam overlay; a camera that fills the frame (IRL) keeps face tracking. */
+export function camOverlay(options,detected,sourceAspect=16/9){return !detected?.full&&!!stackPlan(options,detected,sourceAspect);}
 /** Find the facecam for a clip, reading a full-quality section for long streams. Cached in clips/<id>.facecam.json. */
 export async function clipFacecam(job,folder,clip,{signal,detect=detectFacecam}={}){
  const {ensureSection}=await import('./remote.mjs');
  const sec=job.remote?.proxy?await ensureSection(job,folder,clip.start,clip.end,{signal}):null;
  fs.mkdirSync(path.join(folder,'clips'),{recursive:true});
- const found=await detect({file:sec?sec.file:job.sourcePath,shift:sec?sec.start:0,start:clip.start,end:clip.end,out:path.join(folder,'clips',`${clip.id}.facecam.json`),signal});
+ let known=null;try{known=JSON.parse(fs.readFileSync(path.join(folder,'facecam-stream.json'),'utf8')).box;}catch{}
+ const found=await detect({file:sec?sec.file:job.sourcePath,shift:sec?sec.start:0,start:clip.start,end:clip.end,out:path.join(folder,'clips',`${clip.id}.facecam.json`),signal,known});
  return withStreamCam(folder,found);
 }
 /**

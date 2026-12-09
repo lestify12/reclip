@@ -1,6 +1,6 @@
 import {loadSignals,gameKeeps} from './signals.mjs';import {sourceTime,playedLength} from './edl.mjs';import {PLAY_MAX} from './selection.mjs';import {checkExport} from './qc.mjs';
 import {effectBeats,effectAss,writeEffects,manualEffectsAss,gradeFilter,DEFAULT_SOUNDS} from './effects.mjs';
-import {clipFacecam,stackPlan,stackFilters,validBox,reactionWindows,faceToolsProblem} from './stack.mjs';
+import {clipFacecam,camOverlay,stackPlan,stackFilters,validBox,reactionWindows,faceToolsProblem} from './stack.mjs';
 import fs from 'node:fs';import path from 'node:path';import {buildClipEdl,retimeWords,clockEdl,placeEffects} from './edl.mjs';import {makeAss,makeSrt} from './captions.mjs';import {run,probe,filterScriptArgs} from './process.mjs';import {ROOT,PYTHON} from './config.mjs';import {zoomFilter} from './templates.mjs';import {publicationMetadata} from './context.mjs';import {validateOptions,MUSIC_NAME} from './options.mjs';import {mapFaceTrack,cropCenterExpression,cropFraction,letterboxBand,letterboxFilters} from './framing.mjs';import {hasProfanity} from './moments.mjs';import {ensureSection} from './remote.mjs';import {screenText} from './onscreen.mjs';import {memePlan,skullFilters,skullGraph,skullAss,skullSide,labelAss,lookFilter} from './meme-edit.mjs';
 /** Background music: a music-library track by file name (work/music-library), else the project's uploaded track. */
 export function musicPath(job,options){if(options.musicTrack){if(!MUSIC_NAME.test(options.musicTrack))throw new Error('Invalid music track');const file=path.join(ROOT,'work','music-library',options.musicTrack);if(path.dirname(file)!==path.join(ROOT,'work','music-library')||!fs.existsSync(file))throw new Error('That music track is no longer in the music library');return file;}return job.musicPath&&fs.existsSync(job.musicPath)?job.musicPath:null;}
@@ -32,7 +32,7 @@ export function videoFilters(options,{beats=[],placed=[],ramps=[],looks=[],skull
  return {filters,note};}
 export const SETTING_KEYS=['outputFormat','editTemplate','style','font','accentColor','captionPosition','motionIntensity','punchIn','punchInterval','punchZoom','progressBar','hookEnabled','hookText','hookDuration','framing','threshold','titleMode','contextText','seriesLabel','captionsEnabled','captionReveal','captionOffsetMs','vfx','soundEffects','soundVolume','autoEffects','coldOpen','coldOpenSeconds','coldOpenAt','loopEnding','profanityAudio','cropX','musicTrack','letterboxAspect','watermark','watermarkY','flashColor','grade','revealFx','cutFlash','tintFlashes','skullEnding','actionLabels','hookReveal','hookPosition','keepPauses','camBox','gameBox','stackSplit','camTakeover','stackStyle','rawClip','captionX','captionY'];
 export async function renderClip(job,clip,transcript,{folder,signal,onProgress}={}){
- const options=validateOptions({...job.options,...clip.settings});const wide=options.outputFormat==='video',width=wide?1920:1080,height=wide?1080:1920;
+ let options=validateOptions({...job.options,...clip.settings});const wide=options.outputFormat==='video',width=wide?1920:1080,height=wide?1080:1920;
  // Words carry the owner's caption edits; extra parts need words from outside the main range too.
  const all=transcript.words?.length?transcript.words.map((w,i)=>({...w,text:clip.wordEdits?.[i]??w.text})):(clip.words||[]),ranges=[{start:clip.start,end:clip.end},...(Array.isArray(clip.parts)?clip.parts:[])].filter(r=>r&&Number.isFinite(r.start)&&Number.isFinite(r.end));
  const words=all.filter(w=>ranges.some(r=>w.end>r.start&&w.start<r.end));
@@ -54,6 +54,11 @@ export async function renderClip(job,clip,transcript,{folder,signal,onProgress}=
  fs.appendFileSync(path.join(clips,`${name}.ass`),manualEffectsAss([...placed,...tints,...(cold?[{type:'flash',out:cold.outputEnd,dur:.22}]:[])],{outputFormat:options.outputFormat,accent,flashColor:options.flashColor})+labelAss(labels,{outputFormat:options.outputFormat}));
  const sm=job.metadata||{},sourceAspect=sm.width>0&&sm.height>0?sm.width/sm.height:16/9,portrait=!wide&&sourceAspect<.8;
  const manualCrop=Number.isFinite(options.cropX);let faceInfo={samples:[],detectedSamples:0,fallback:true},framing=options.framing||'center',framingNote=framing==='fit'?'Full frame with blurred fill':manualCrop?'Manual crop':'Center crop';
+ // Follow-face framing on a gameplay stream: a corner facecam overlay goes on top with the game below instead of being
+ // cropped away. A camera that fills the frame (IRL) keeps face tracking.
+ if(!wide&&!portrait&&!manualCrop&&framing==='face'){try{const detected=await clipFacecam(job,folder,{...clip,id:name},{signal});
+   if(camOverlay(options,detected,sourceAspect)){framing='stack';options={...options,framing:'stack'};}}
+  catch(e){if(signal?.aborted)throw e;}}
  if(!wide&&!portrait&&!manualCrop&&(options.faceTrack||framing==='face'||framing==='letterbox')&&['center','face','letterbox'].includes(framing)){
   const trackFile=path.join(clips,`${name}.faces.json`);
   try{const sec=job.remote?.proxy?await ensureSection(job,folder,clip.start,clip.end,{signal}):null,shift=sec?sec.start:0;await run(PYTHON,[path.join(ROOT,'workers/face_track.py'),sec?sec.file:job.sourcePath,trackFile,'--start',String(clip.start-shift),'--end',String(clip.end-shift)],{cwd:folder,signal,logFile:path.join(clips,`${name}.face.log`)});faceInfo=JSON.parse(fs.readFileSync(trackFile,'utf8'));if(shift){faceInfo.samples=faceInfo.samples.map(s=>({...s,time:+(s.time+shift).toFixed(4)}));fs.writeFileSync(trackFile,JSON.stringify(faceInfo,null,2));}framingNote=faceInfo.detectedSamples?`Face follow · ${faceInfo.detectedSamples} detected samples`:'Center fallback · no face detected';}

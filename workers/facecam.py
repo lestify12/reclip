@@ -17,6 +17,7 @@ os.environ['MPLCONFIGDIR']=str(ROOT/'.cache/matplotlib')
 
 W,H=960,540  # analysis size
 STILL=6.0    # grey levels: around a webcam face the picture changes less than this over time
+KNOWN_EDGES=1.4  # a box already confirmed in this stream needs less: no-cam footage scored .55 (only the frame edge) at that spot
 EDGES=2.3    # summed border-line strength (4 sides, ~1 each, frame edges .55) needed to trust the edges; no-cam scenes scored <=2.0
 
 def tiles():
@@ -83,9 +84,8 @@ def edge_maps(np,cv2,grays,percentile=50):
         gx.append(np.abs(cv2.Sobel(f,cv2.CV_32F,1,0,ksize=3)));gy.append(np.abs(cv2.Sobel(f,cv2.CV_32F,0,1,ksize=3)))
     return np.percentile(np.stack(gx),percentile,axis=0),np.percentile(np.stack(gy),percentile,axis=0)
 
-def choose_box(np,ex,ey,face):
-    """Pick the rectangle around the face whose sides lie on the most complete persistent edges."""
-    fx,fy,fw,fh=face[0]*W,face[1]*H,face[2]*W,face[3]*H
+def border_lines(np,ex,ey):
+    """vcov(x,a,b)/hcov(y,a,b): how much of a vertical/horizontal segment lies on a lone persistent line (0-1)."""
     vx=(ex>40).astype(np.float32);vy=(ey>40).astype(np.float32)
     # Cumulative sums: coverage of a vertical segment at column x from row a to b, and the horizontal equivalent.
     cv=np.vstack([np.zeros((1,W),np.float32),np.cumsum(vx,0)]);ch=np.hstack([np.zeros((H,1),np.float32),np.cumsum(vy,1)])
@@ -104,6 +104,21 @@ def choose_box(np,ex,ey,face):
         a,b=int(max(0,a)),int(min(W,b))
         if b-a<4:return 0
         return line(lambda r:(ch[r,b]-ch[r,a])/(b-a),int(y),H)
+    return vx,vy,vcov,hcov
+
+def known_box_edges(np,ex,ey,box):
+    """Border strength of a box found earlier in the stream (frame edges count .55, like choose_box). The saved box sits
+    3 px inside the drawn border, so each side is measured 3 px further out."""
+    _,_,vcov,hcov=border_lines(np,ex,ey)
+    l,t=box[0]*W,box[1]*H;r,b=l+box[2]*W,t+box[3]*H
+    lf,tf,rf,bf=l<=1,t<=1,r>=W-1,b>=H-1
+    l,t,r,b=(0 if lf else l-3),(0 if tf else t-3),(W if rf else r+3),(H if bf else b+3)
+    return (.55 if lf else vcov(l,t,b))+(.55 if rf else vcov(r,t,b))+(.55 if tf else hcov(t,l,r))+(.55 if bf else hcov(b,l,r)),4-sum((lf,tf,rf,bf))
+
+def choose_box(np,ex,ey,face):
+    """Pick the rectangle around the face whose sides lie on the most complete persistent edges."""
+    fx,fy,fw,fh=face[0]*W,face[1]*H,face[2]*W,face[3]*H
+    vx,vy,vcov,hcov=border_lines(np,ex,ey)
     def peaks(profile,lo,hi,n=7):
         lo,hi=int(max(0,lo)),int(min(len(profile)-1,hi))
         if hi<=lo:return []
@@ -122,11 +137,12 @@ def choose_box(np,ex,ey,face):
     for l in L:
         for r in R:
             bw=r-l
-            if bw<fw*1.8 or bw>fw*7.5:continue
+            # A cam overlay is a corner picture: a box over half the frame is game footage around an in-game face.
+            if bw<fw*1.8 or bw>fw*7.5 or bw>W*.55:continue
             for t in T:
                 for b in B:
                     bh=b-t
-                    if bh<fh*1.6 or bh>fh*6.5:continue
+                    if bh<fh*1.6 or bh>fh*6.5 or bh>H*.7:continue
                     edge=lambda c,frame:.55 if frame else c
                     s=(edge(vcov(l,t,b),l==0)+edge(vcov(r,t,b),r==W)+edge(hcov(t,l,r),t==0)+edge(hcov(b,l,r),b==H))
                     ar=bw/bh;shape=min(abs(math.log(ar/(16/9))),abs(math.log(ar/(4/3))))
@@ -162,6 +178,7 @@ def estimate_box(face):
 def main():
     ap=argparse.ArgumentParser();ap.add_argument('video');ap.add_argument('output')
     ap.add_argument('--start',type=float,default=0);ap.add_argument('--end',type=float,default=None);ap.add_argument('--samples',type=int,default=16)
+    ap.add_argument('--known',default='',help='x,y,w,h of the cam found earlier in this stream, checked when no cam is found here')
     a=ap.parse_args()
     import cv2,numpy as np,mediapipe as mp
     from mediapipe.tasks import python
@@ -207,6 +224,13 @@ def main():
                 # Without a clear border, trust a face whose surroundings stay still (a room, not game scenery), or one
                 # seen in nearly every frame at one spot (game characters mostly show the back of their head).
                 elif still<STILL or (hits>=frames*.7 and spread<.03):out.update(found=True,box=[round(v,4) for v in estimate_box(face)],method='face-size')
+    # No cam found here, but this stream's cam is known: keep it if its drawn border is still there (a dark or hidden
+    # face can beat the face detector; the overlay's frame stays put).
+    known=[float(v) for v in a.known.split(',')] if a.known else None
+    if frames and not out['found'] and not out['full'] and known and len(known)==4:
+        for pct in (30,50):
+            score,real=known_box_edges(np,*edge_maps(np,cv2,grays,pct),known)
+            if real>=2 and score>=KNOWN_EDGES:out.update(found=True,box=[round(v,4) for v in known],method='stream-edges',edgeScore=round(float(score),3));break
     pathlib.Path(a.output).write_text(json.dumps(out,indent=2),encoding='utf-8')
     print(json.dumps({'stage':'facecam',**out}),flush=True)
 
