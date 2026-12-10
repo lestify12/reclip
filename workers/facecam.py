@@ -224,10 +224,11 @@ def main():
                 # Without a clear border, trust a face whose surroundings stay still (a room, not game scenery), or one
                 # seen in nearly every frame at one spot (game characters mostly show the back of their head).
                 elif still<STILL or (hits>=frames*.7 and spread<.03):out.update(found=True,box=[round(v,4) for v in estimate_box(face)],method='face-size')
-    # No cam found here, but this stream's cam is known: keep it if its drawn border is still there (a dark or hidden
-    # face can beat the face detector; the overlay's frame stays put).
+    # No cam found here, or only a guess from a face's size (a game character's face can pass for one), but this
+    # stream's cam is known: keep that box if its drawn border is still there (a dark or hidden face can beat the face
+    # detector; the overlay's frame stays put).
     known=[float(v) for v in a.known.split(',')] if a.known else None
-    if frames and not out['found'] and not out['full'] and known and len(known)==4:
+    if frames and (not out['found'] or out['method']=='face-size') and not out['full'] and known and len(known)==4:
         for pct in (30,50):
             score,real=known_box_edges(np,*edge_maps(np,cv2,grays,pct),known)
             if real>=2 and score>=KNOWN_EDGES:out.update(found=True,box=[round(v,4) for v in known],method='stream-edges',edgeScore=round(float(score),3));break
